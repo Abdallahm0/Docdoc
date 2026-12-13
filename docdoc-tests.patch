@@ -1,0 +1,571 @@
+diff --git a/.github/workflows/flutter-tests.yml b/.github/workflows/flutter-tests.yml
+new file mode 100644
+index 0000000..73ce001
+--- /dev/null
++++ b/.github/workflows/flutter-tests.yml
+@@ -0,0 +1,18 @@
++name: Flutter tests
++
++on:
++  push:
++  pull_request:
++
++jobs:
++  test:
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
++      - uses: subosito/flutter-action@v2
++        with:
++          channel: stable
++          cache: true
++      - run: flutter pub get
++      - run: flutter analyze --no-fatal-infos
++      - run: flutter test --coverage
+diff --git a/pubspec.yaml b/pubspec.yaml
+index af0a55b..a4c2ec0 100644
+--- a/pubspec.yaml
++++ b/pubspec.yaml
+@@ -49,6 +49,7 @@ dependencies:
+ dev_dependencies:
+   flutter_test:
+     sdk: flutter
++  bloc_test: ^9.1.7
+ 
+ 
+   # The "flutter_lints" package below contains a set of recommended lints to
+diff --git a/test/data/doctor_model_test.dart b/test/data/doctor_model_test.dart
+new file mode 100644
+index 0000000..cb4cd73
+--- /dev/null
++++ b/test/data/doctor_model_test.dart
+@@ -0,0 +1,91 @@
++import 'package:docdoc/core/helpers/dio_helper.dart';
++import 'package:docdoc/data/all_doctors.dart';
++import 'package:docdoc/data/doctor_model.dart';
++import 'package:flutter_test/flutter_test.dart';
++
++import '../helpers/fake_http_adapter.dart';
++
++void main() {
++  group('DoctorModel.fromJson', () {
++    test('maps every field, including nested city and specialization', () {
++      final doctor = DoctorModel.fromJson(doctorJson(id: 5, name: 'Dr. Salma'));
++
++      expect(doctor.id, 5);
++      expect(doctor.name, 'Dr. Salma');
++      expect(doctor.appointPrice, 250);
++      expect(doctor.startTime, '09:00:00');
++      expect(doctor.endTime, '17:00:00');
++      expect(doctor.specialization?.name, 'Cardiology');
++      expect(doctor.city?.name, 'Giza');
++      expect(doctor.city?.governrate?.id, 2);
++    });
++
++    test('falls back to safe defaults when fields are missing', () {
++      final doctor = DoctorModel.fromJson({});
++
++      expect(doctor.id, 0);
++      expect(doctor.name, '');
++      expect(doctor.appointPrice, 0);
++      expect(doctor.specialization, isNull);
++      expect(doctor.city, isNull);
++    });
++
++    test('toJson followed by fromJson keeps the data unchanged', () {
++      final original = DoctorModel.fromJson(doctorJson(id: 9));
++      final copy = DoctorModel.fromJson(original.toJson());
++
++      expect(copy.toJson(), original.toJson());
++    });
++  });
++
++  group('API response models', () {
++    test('ApiResponse keeps doctors grouped under their specialization', () {
++      final response = ApiResponse.fromJson({
++        'message': 'ok',
++        'status': true,
++        'code': 200,
++        'data': [
++          {
++            'id': 1,
++            'name': 'Cardiology',
++            'doctors': [doctorJson(id: 1), doctorJson(id: 2)],
++          },
++          {
++            'id': 2,
++            'name': 'Dermatology',
++            'doctors': [doctorJson(id: 3)],
++          },
++        ],
++      });
++
++      expect(response.status, isTrue);
++      expect(response.data.length, 2);
++      expect(response.data.first.doctors.length, 2);
++      expect(response.data.last.doctors.single.id, 3);
++    });
++
++    test('ApiResponse handles a missing data list', () {
++      final response = ApiResponse.fromJson({'message': 'empty'});
++
++      expect(response.data, isEmpty);
++      expect(response.status, isFalse);
++      expect(response.code, 0);
++    });
++
++    test('DoctorsResponse returns an empty list when data is null', () {
++      final response = DoctorsResponse.fromJson({'message': 'x', 'data': null});
++
++      expect(response.data, isEmpty);
++    });
++  });
++
++  group('DioHelper.formatAppointment', () {
++    test('formats weekday, date and 12-hour time', () {
++      final text = DioHelper.formatAppointment(DateTime(2026, 1, 5, 14, 30));
++
++      expect(text, contains('Monday, January 5, 2026'));
++      expect(text, contains('2:30'));
++      expect(text, contains('PM'));
++    });
++  });
++}
+diff --git a/test/helpers/fake_http_adapter.dart b/test/helpers/fake_http_adapter.dart
+new file mode 100644
+index 0000000..0d970c8
+--- /dev/null
++++ b/test/helpers/fake_http_adapter.dart
+@@ -0,0 +1,58 @@
++import 'dart:convert';
++import 'dart:typed_data';
++
++import 'package:dio/dio.dart';
++
++/// Replaces Dio's network layer so cubit tests never hit the real backend.
++class FakeHttpAdapter implements HttpClientAdapter {
++  FakeHttpAdapter(this._handler);
++
++  final ResponseBody Function(RequestOptions options) _handler;
++
++  /// The last request that went through Dio (null if nothing was sent).
++  RequestOptions? lastRequest;
++
++  @override
++  Future<ResponseBody> fetch(
++    RequestOptions options,
++    Stream<Uint8List>? requestStream,
++    Future<void>? cancelFuture,
++  ) async {
++    lastRequest = options;
++    return _handler(options);
++  }
++
++  @override
++  void close({bool force = false}) {}
++}
++
++ResponseBody jsonBody(Object data, {int status = 200}) {
++  return ResponseBody.fromString(
++    jsonEncode(data),
++    status,
++    headers: {
++      Headers.contentTypeHeader: [Headers.jsonContentType],
++    },
++  );
++}
++
++Map<String, dynamic> doctorJson({int id = 1, String name = 'Dr. Test'}) => {
++      'id': id,
++      'name': name,
++      'email': 'dr$id@example.com',
++      'phone': '01000000000',
++      'photo': '',
++      'gender': 'female',
++      'address': '1 Nile St',
++      'description': 'Experienced doctor',
++      'degree': 'MD',
++      'specialization': {'id': 3, 'name': 'Cardiology'},
++      'city': {
++        'id': 7,
++        'name': 'Giza',
++        'governrate': {'id': 2, 'name': 'Giza Governorate'},
++      },
++      'appoint_price': 250,
++      'start_time': '09:00:00',
++      'end_time': '17:00:00',
++    };
+diff --git a/test/logic/all_doctors_cubit_test.dart b/test/logic/all_doctors_cubit_test.dart
+new file mode 100644
+index 0000000..f1803b8
+--- /dev/null
++++ b/test/logic/all_doctors_cubit_test.dart
+@@ -0,0 +1,90 @@
++import 'package:bloc_test/bloc_test.dart';
++import 'package:docdoc/core/api/url.dart';
++import 'package:docdoc/core/helpers/dio_helper.dart';
++import 'package:docdoc/data/doctor_model.dart';
++import 'package:docdoc/logic/all_doctors/cubit.dart';
++import 'package:docdoc/logic/all_doctors/state.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++
++import '../helpers/fake_http_adapter.dart';
++
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++
++  late FakeHttpAdapter adapter;
++
++  setUpAll(() async {
++    await DioHelper.init(baseUrl: 'https://test.local/api');
++  });
++
++  setUp(() {
++    SharedPreferences.setMockInitialValues({'auth_token': 'abc123'});
++    adapter = FakeHttpAdapter(
++      (_) => jsonBody({
++        'message': 'ok',
++        'data': [doctorJson(id: 1), doctorJson(id: 2)],
++      }),
++    );
++    DioHelper.dio.httpClientAdapter = adapter;
++  });
++
++  group('AllDoctorsHomeCubit.getDoctors', () {
++    blocTest<AllDoctorsHomeCubit, AllDoctorsState>(
++      'emits loading then success with the doctors returned by the API',
++      build: () => AllDoctorsHomeCubit(),
++      act: (cubit) => cubit.getDoctors(),
++      expect: () => [
++        isA<AllDoctorsLoadingState>(),
++        isA<AllDoctorsSuccessState>()
++            .having((s) => s.doctors.length, 'doctor count', 2),
++      ],
++    );
++
++    blocTest<AllDoctorsHomeCubit, AllDoctorsState>(
++      'sends the stored token as a Bearer header to the doctors endpoint',
++      build: () => AllDoctorsHomeCubit(),
++      act: (cubit) => cubit.getDoctors(),
++      verify: (_) {
++        expect(adapter.lastRequest?.path, Url.doctorUrl);
++        expect(adapter.lastRequest?.headers['Authorization'], 'Bearer abc123');
++      },
++    );
++
++    blocTest<AllDoctorsHomeCubit, AllDoctorsState>(
++      'emits an error and sends no request when the user has no token',
++      setUp: () => SharedPreferences.setMockInitialValues({}),
++      build: () => AllDoctorsHomeCubit(),
++      act: (cubit) => cubit.getDoctors(),
++      expect: () => [
++        isA<AllDoctorsLoadingState>(),
++        isA<AllDoctorsErrorState>(),
++      ],
++      verify: (_) => expect(adapter.lastRequest, isNull),
++    );
++
++    blocTest<AllDoctorsHomeCubit, AllDoctorsState>(
++      'emits an error state when the server responds with 500',
++      setUp: () {
++        DioHelper.dio.httpClientAdapter =
++            FakeHttpAdapter((_) => jsonBody({'message': 'boom'}, status: 500));
++      },
++      build: () => AllDoctorsHomeCubit(),
++      act: (cubit) => cubit.getDoctors(),
++      expect: () => [
++        isA<AllDoctorsLoadingState>(),
++        isA<AllDoctorsErrorState>(),
++      ],
++    );
++
++    blocTest<AllDoctorsHomeCubit, AllDoctorsState>(
++      'does not call the API again when doctors are already loaded',
++      build: () => AllDoctorsHomeCubit()
++        ..allDoctors.add(DoctorModel.fromJson(doctorJson())),
++      seed: () => AllDoctorsSuccessState([DoctorModel.fromJson(doctorJson())]),
++      act: (cubit) => cubit.getDoctors(),
++      expect: () => <Matcher>[],
++      verify: (_) => expect(adapter.lastRequest, isNull),
++    );
++  });
++}
+diff --git a/test/logic/login_cubit_test.dart b/test/logic/login_cubit_test.dart
+new file mode 100644
+index 0000000..a3aaab4
+--- /dev/null
++++ b/test/logic/login_cubit_test.dart
+@@ -0,0 +1,146 @@
++import 'dart:convert';
++
++import 'package:bloc_test/bloc_test.dart';
++import 'package:docdoc/core/api/url.dart';
++import 'package:docdoc/core/helpers/dio_helper.dart';
++import 'package:docdoc/core/helpers/shared_prefs_helper.dart';
++import 'package:docdoc/logic/login/cubit.dart';
++import 'package:docdoc/logic/login/state.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++
++import '../helpers/fake_http_adapter.dart';
++
++/// Builds an unsigned JWT; the app only decodes the payload (no verification).
++String fakeJwt(Map<String, dynamic> payload) {
++  String encode(Object o) =>
++      base64Url.encode(utf8.encode(jsonEncode(o))).replaceAll('=', '');
++  return '${encode({'alg': 'HS256', 'typ': 'JWT'})}.${encode(payload)}.sig';
++}
++
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++
++  late FakeHttpAdapter adapter;
++  final prefs = SharedPrefsHelper();
++  final token = fakeJwt({'sub': '42'});
++
++  setUpAll(() async {
++    await DioHelper.init(baseUrl: 'https://test.local/api');
++  });
++
++  setUp(() {
++    SharedPreferences.setMockInitialValues({});
++    adapter = FakeHttpAdapter(
++      (_) => jsonBody({
++        'data': {'token': token, 'username': 'abdallah'},
++      }),
++    );
++    DioHelper.dio.httpClientAdapter = adapter;
++  });
++
++  group('LoginCubit.login', () {
++    blocTest<LoginCubit, LoginsStates>(
++      'emits loading then success and stores token, user id and remember-me',
++      build: () => LoginCubit(),
++      act: (cubit) => cubit.login(
++        email: 'a@b.com',
++        password: 'secret123',
++        rememberMe: true,
++      ),
++      expect: () => [
++        isA<LoginsLoadingState>(),
++        isA<LoginsSuccessState>(),
++      ],
++      verify: (_) async {
++        expect(await prefs.getRegistrationToken(), token);
++        expect(await prefs.getUserId(), 42);
++        expect(await prefs.getRememberMe(), isTrue);
++      },
++    );
++
++    blocTest<LoginCubit, LoginsStates>(
++      'posts the email and password to the login endpoint',
++      build: () => LoginCubit(),
++      act: (cubit) => cubit.login(email: 'a@b.com', password: 'secret123'),
++      verify: (_) {
++        expect(adapter.lastRequest?.path, Url.loginUrl);
++        expect(adapter.lastRequest?.method, 'POST');
++        expect(adapter.lastRequest?.data,
++            {'email': 'a@b.com', 'password': 'secret123'});
++      },
++    );
++
++    blocTest<LoginCubit, LoginsStates>(
++      'emits an error when the response contains no token',
++      setUp: () {
++        DioHelper.dio.httpClientAdapter =
++            FakeHttpAdapter((_) => jsonBody({'data': {}}));
++      },
++      build: () => LoginCubit(),
++      act: (cubit) => cubit.login(email: 'a@b.com', password: 'secret123'),
++      expect: () => [
++        isA<LoginsLoadingState>(),
++        isA<LoginsErrorState>(),
++      ],
++      verify: (_) async => expect(await prefs.getRegistrationToken(), isNull),
++    );
++
++    blocTest<LoginCubit, LoginsStates>(
++      'emits an error when the server rejects the credentials (401)',
++      setUp: () {
++        DioHelper.dio.httpClientAdapter = FakeHttpAdapter(
++          (_) => jsonBody({'message': 'Invalid credentials'}, status: 401),
++        );
++      },
++      build: () => LoginCubit(),
++      act: (cubit) => cubit.login(email: 'a@b.com', password: 'wrong'),
++      expect: () => [
++        isA<LoginsLoadingState>(),
++        isA<LoginsErrorState>(),
++      ],
++      verify: (_) async => expect(await prefs.getRegistrationToken(), isNull),
++    );
++
++    blocTest<LoginCubit, LoginsStates>(
++      'emits an error state when the token is not a valid JWT',
++      setUp: () {
++        DioHelper.dio.httpClientAdapter = FakeHttpAdapter(
++          (_) => jsonBody({
++            'data': {'token': 'not-a-jwt'},
++          }),
++        );
++      },
++      build: () => LoginCubit(),
++      act: (cubit) => cubit.login(email: 'a@b.com', password: 'secret123'),
++      expect: () => [
++        isA<LoginsLoadingState>(),
++        isA<LoginsErrorState>(),
++      ],
++    );
++  });
++
++  group('LoginCubit session helpers', () {
++    blocTest<LoginCubit, LoginsStates>(
++      'logout clears the stored token',
++      setUp: () =>
++          SharedPreferences.setMockInitialValues({'registration_token': 'x'}),
++      build: () => LoginCubit(),
++      act: (cubit) => cubit.logout(),
++      expect: () => [
++        isA<LoginsLoadingState>(),
++        isA<LoginsSuccessState>(),
++      ],
++      verify: (_) async => expect(await prefs.getRegistrationToken(), isNull),
++    );
++
++    test('isLoggedIn is false without a token and true with one', () async {
++      final cubit = LoginCubit();
++      expect(await cubit.isLoggedIn(), isFalse);
++
++      await prefs.saveRegistrationToken('abc');
++      expect(await cubit.isLoggedIn(), isTrue);
++      await cubit.close();
++    });
++  });
++}
+diff --git a/test/widget_test.dart b/test/widget_test.dart
+deleted file mode 100644
+index e894a88..0000000
+--- a/test/widget_test.dart
++++ /dev/null
+@@ -1,30 +0,0 @@
+-// This is a basic Flutter widget test.
+-//
+-// To perform an interaction with a widget in your test, use the WidgetTester
+-// utility in the flutter_test package. For example, you can send tap and scroll
+-// gestures. You can also use WidgetTester to find child widgets in the widget
+-// tree, read text, and verify that the values of widget properties are correct.
+-
+-import 'package:flutter/material.dart';
+-import 'package:flutter_test/flutter_test.dart';
+-
+-import 'package:docdoc/main.dart';
+-
+-void main() {
+-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
+-    // Build our app and trigger a frame.
+-    await tester.pumpWidget(const MyApp());
+-
+-    // Verify that our counter starts at 0.
+-    expect(find.text('0'), findsOneWidget);
+-    expect(find.text('1'), findsNothing);
+-
+-    // Tap the '+' icon and trigger a frame.
+-    await tester.tap(find.byIcon(Icons.add));
+-    await tester.pump();
+-
+-    // Verify that our counter has incremented.
+-    expect(find.text('0'), findsNothing);
+-    expect(find.text('1'), findsOneWidget);
+-  });
+-}
+diff --git a/test/widgets/button_widget_test.dart b/test/widgets/button_widget_test.dart
+new file mode 100644
+index 0000000..7003c1c
+--- /dev/null
++++ b/test/widgets/button_widget_test.dart
+@@ -0,0 +1,26 @@
++import 'package:docdoc/presentation/widgets/button_widget.dart';
++import 'package:flutter/material.dart';
++import 'package:flutter_test/flutter_test.dart';
++
++void main() {
++  Widget host(Widget child) =>
++      MaterialApp(home: Scaffold(body: Center(child: child)));
++
++  testWidgets('ButtonWidget shows its label', (tester) async {
++    await tester.pumpWidget(host(ButtonWidget(text: 'Book now', onTap: () {})));
++
++    expect(find.text('Book now'), findsOneWidget);
++  });
++
++  testWidgets('ButtonWidget calls onTap once per tap', (tester) async {
++    var taps = 0;
++    await tester.pumpWidget(
++      host(ButtonWidget(text: 'Book now', onTap: () => taps++)),
++    );
++
++    await tester.tap(find.text('Book now'));
++    await tester.pump();
++
++    expect(taps, 1);
++  });
++}
+diff --git a/test/widgets/custom_switch_test.dart b/test/widgets/custom_switch_test.dart
+new file mode 100644
+index 0000000..2a6377a
+--- /dev/null
++++ b/test/widgets/custom_switch_test.dart
+@@ -0,0 +1,52 @@
++import 'package:docdoc/presentation/widgets/custom_switch.dart';
++import 'package:flutter/material.dart';
++import 'package:flutter_test/flutter_test.dart';
++
++void main() {
++  Widget host({required bool initial, required List<bool> log}) {
++    return MaterialApp(
++      home: Scaffold(
++        body: StatefulBuilder(
++          builder: (context, setState) {
++            var value = initial;
++            return StatefulBuilder(
++              builder: (context, setInner) => CustomSwitch(
++                value: value,
++                onChanged: (v) {
++                  log.add(v);
++                  setInner(() => value = v);
++                },
++              ),
++            );
++          },
++        ),
++      ),
++    );
++  }
++
++  testWidgets('tapping an off switch reports true and moves the knob right',
++      (tester) async {
++    final log = <bool>[];
++    await tester.pumpWidget(host(initial: false, log: log));
++
++    expect(tester.widget<AnimatedAlign>(find.byType(AnimatedAlign)).alignment,
++        Alignment.centerLeft);
++
++    await tester.tap(find.byType(CustomSwitch));
++    await tester.pumpAndSettle();
++
++    expect(log, [true]);
++    expect(tester.widget<AnimatedAlign>(find.byType(AnimatedAlign)).alignment,
++        Alignment.centerRight);
++  });
++
++  testWidgets('tapping an on switch reports false', (tester) async {
++    final log = <bool>[];
++    await tester.pumpWidget(host(initial: true, log: log));
++
++    await tester.tap(find.byType(CustomSwitch));
++    await tester.pumpAndSettle();
++
++    expect(log, [false]);
++  });
++}
